@@ -102,7 +102,7 @@ public extension SongLine {
         switch self {
         case let .lyric(text, chords):
             return .lyric(text: text, chords: chords.map { PositionedChord(pos: $0.pos, chord: transform($0.chord)) })
-        case let .instrumental(label, chords, text):
+        case let .instrumental(label, chords, _):
             let mapped = chords.map(transform)
             guard mapped != chords else { return self }
             return .instrumental(label: label, chords: mapped,
@@ -123,7 +123,7 @@ public extension SongLine {
     }
 
     /// Posición (en letras) de cada palabra, sin los espacios.
-    public static func wordRanges(in text: String) -> [Range<Int>] {
+    static func wordRanges(in text: String) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
         var start: Int?
         for (i, c) in text.enumerated() {
