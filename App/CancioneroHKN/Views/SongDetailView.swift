@@ -51,6 +51,8 @@ struct SongDetailView: View {
     @AppStorage("fontSize") private var fontSize: Double = 18
     @AppStorage("showChords") private var showChords = true
     @AppStorage("fingerDraws") private var fingerDraws = UIDevice.current.userInterfaceIdiom == .phone
+    /// Letra en una o dos columnas (para todas las canciones).
+    @AppStorage("columns") private var columns = 1
 
     @State private var mode: NotebookMode = .read
     @State private var editingLine: LineAnchor?
@@ -64,6 +66,7 @@ struct SongDetailView: View {
     @State private var confirmDelete = false
     @State private var showLinks = false
     @State private var chordToShow: ChordRequest?
+    @State private var newStanzaAt: StanzaSlot?
 
     static let baseFontSize = 18.0
 
@@ -98,20 +101,17 @@ struct SongDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                    BlockView(block: block, blockIndex: index, fontSize: fontSize, showChords: showChords,
-                              annotations: byLine, isAnnotating: mode == .annotate, isEditing: mode == .edit,
-                              onTapLine: { anchor in
-                                  if mode == .edit { lineToEdit = anchor } else { editingLine = anchor }
-                              },
-                              onDelete: delete)
-                        .overlay {
-                            BlockCanvas(initialData: drawingRecords.first { $0.block == index }?.data,
-                                        isEditable: mode == .draw, tool: tool, fingerDraws: fingerDraws,
-                                        onChange: { saveDrawing($0, block: index) })
-                                .allowsHitTesting(mode == .draw)
-                                .id("\(index)-\(canvasGeneration)")
-                        }
+                if columns == 2 && blocks.count > 1 {
+                    let split = Self.columnSplit(blocks)
+                    HStack(alignment: .top, spacing: 40) {
+                        column(blocks, 0..<split, byLine)
+                        column(blocks, split..<blocks.count, byLine)
+                    }
+                } else {
+                    column(blocks, 0..<blocks.count, byLine)
+                }
+                if mode == .edit && blocks.isEmpty {
+                    AddStanzaButton { newStanzaAt = StanzaSlot(index: 0) }
                 }
             }
             // En modo Leer, tocar un acorde muestra cómo se toca.
@@ -121,7 +121,7 @@ struct SongDetailView: View {
             .padding(.top, 12)
             .padding(.bottom, (mode == .draw ? 150 : 90) + (metronome.isPlaying ? 50 : 0)
                      + (queue != nil && mode == .read ? 50 : 0))
-            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: columns == 2 ? 1500 : 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .scrollDisabled(mode == .draw && fingerDraws)
@@ -141,7 +141,7 @@ struct SongDetailView: View {
                     QueueBar(queue: queue, onOpen: onOpen)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                ModeBar(mode: $mode)
+                ModeBar(mode: $mode, columns: $columns)
             }
             .padding(.bottom, 10)
             .animation(.snappy, value: mode)
@@ -169,7 +169,7 @@ struct SongDetailView: View {
                     for r in byLine[anchor] ?? [] { context.delete(r) }
                     try? context.save()
                 },
-                onVoice: { setVoice($0, at: anchor) },
+                onVoice: { setVoice($0, $1, at: anchor) },
                 onInstrument: { add(.instrument, $0.id, detail: $1.rawValue, at: anchor) },
                 onSticker: { add(.sticker, $0.id, at: anchor) },
                 onNote: { add(.note, $0, at: anchor) },
@@ -179,9 +179,28 @@ struct SongDetailView: View {
         .sheet(item: $lineToEdit) { anchor in
             if let line = song.line(at: anchor) {
                 LineEditSheet(line: line, suggestions: chordSuggestions, display: presentation.chord,
-                              toOriginal: toOriginal) { edited in
-                    save(song.replacingLine(at: anchor, with: edited))
-                }
+                              toOriginal: toOriginal,
+                              onSave: { edited in save(song.replacingLine(at: anchor, with: edited)) },
+                              onInsertBelow: { edited, new in
+                                  let next = LineAnchor(block: anchor.block, line: anchor.line + 1)
+                                  shiftMarks(.insertLine(after: anchor))
+                                  save(song.replacingLine(at: anchor, with: edited).insertingLine(new, after: anchor))
+                                  // Abre la línea nueva para ponerle acordes.
+                                  if case .lyric = new {
+                                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { lineToEdit = next }
+                                  }
+                              },
+                              onDeleteLine: {
+                                  shiftMarks(song.shiftForRemovingLine(at: anchor))
+                                  save(song.removingLine(at: anchor))
+                              })
+            }
+        }
+        .sheet(item: $newStanzaAt) { slot in
+            NewStanzaSheet { new in
+                let mapped = new.map { SongBlock(label: $0.label, lines: $0.lines.map { $0.mappingChords(toOriginal) }) }
+                shiftMarks(.insertBlocks(at: slot.index, count: mapped.count))
+                save(song.insertingBlocks(mapped, at: slot.index))
             }
         }
         .sheet(isPresented: $showTempo) {
@@ -388,14 +407,85 @@ struct SongDetailView: View {
         try? context.save()
     }
 
-    private func setVoice(_ voice: Voice?, at anchor: LineAnchor) {
-        for r in annotationRecords where r.anchor == anchor && r.kind == .voice {
+    /// Pone una marca de voz. Si ya había una igual, la quita; si había otra del mismo estilo
+    /// sobre las mismas palabras, la reemplaza.
+    private func setVoice(_ voice: Voice, _ detail: VoiceMarkDetail, at anchor: LineAnchor) {
+        let marks = annotationRecords.filter { $0.anchor == anchor && $0.kind == .voice }
+        let same = marks.first { $0.value == voice.rawValue && VoiceMarkDetail($0.detail) == detail }
+        for r in marks where VoiceMarkDetail(r.detail).overlaps(detail) {
             context.delete(r)
         }
-        if let voice {
-            context.insert(AnnotationRecord(songID: song.id, anchor: anchor, kind: .voice, value: voice.rawValue))
+        if same == nil {
+            context.insert(AnnotationRecord(songID: song.id, anchor: anchor, kind: .voice, value: voice.rawValue,
+                                            detail: detail.raw))
         }
         try? context.save()
+    }
+
+    /// Recorre anotaciones y dibujos cuando se insertan o quitan líneas o estrofas.
+    private func shiftMarks(_ shift: AnchorShift) {
+        guard shift != .none else { return }
+        for r in annotationRecords {
+            if let moved = shift.apply(to: r.anchor) {
+                r.block = moved.block
+                r.line = moved.line
+            } else {
+                context.delete(r)
+            }
+        }
+        var drawingsMoved = false
+        for d in drawingRecords {
+            if let block = shift.apply(toBlock: d.block) {
+                if block != d.block { d.block = block; drawingsMoved = true }
+            } else {
+                context.delete(d)
+                drawingsMoved = true
+            }
+        }
+        try? context.save()
+        if drawingsMoved { canvasGeneration += 1 }
+    }
+
+    // MARK: Columnas
+
+    /// Una columna de estrofas; en Editar, con botones para agregar estrofas.
+    private func column(_ blocks: [SongBlock], _ range: Range<Int>,
+                        _ byLine: [LineAnchor: [AnnotationRecord]]) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            ForEach(Array(range), id: \.self) { index in
+                BlockView(block: blocks[index], blockIndex: index, fontSize: fontSize, showChords: showChords,
+                          annotations: byLine, isAnnotating: mode == .annotate, isEditing: mode == .edit,
+                          onTapLine: { anchor in
+                              if mode == .edit { lineToEdit = anchor } else { editingLine = anchor }
+                          },
+                          onDelete: delete)
+                    .overlay {
+                        BlockCanvas(initialData: drawingRecords.first { $0.block == index }?.data,
+                                    isEditable: mode == .draw, tool: tool, fingerDraws: fingerDraws,
+                                    onChange: { saveDrawing($0, block: index) })
+                            .allowsHitTesting(mode == .draw)
+                            .id("\(index)-\(canvasGeneration)")
+                    }
+                if mode == .edit {
+                    AddStanzaButton { newStanzaAt = StanzaSlot(index: index + 1) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Dónde empieza la segunda columna: deja las dos con un alto parecido
+    /// (la primera un poco más larga si no se puede exacto) sin partir estrofas.
+    static func columnSplit(_ blocks: [SongBlock]) -> Int {
+        let weights = blocks.map { $0.lines.count + 1 }
+        let total = weights.reduce(0, +)
+        var best = 1, bestDiff = Int.max, left = 0
+        for k in 1..<blocks.count {
+            left += weights[k - 1]
+            let diff = abs(left - (total - left)) * 2 + (left < total - left ? 1 : 0)
+            if diff < bestDiff { best = k; bestDiff = diff }
+        }
+        return best
     }
 
     private func delete(_ record: AnnotationRecord) {
@@ -720,9 +810,11 @@ struct SongDetailView: View {
     }
 }
 
-/// Barra flotante para cambiar entre Leer, Anotar, Dibujar y Editar.
+/// Barra flotante para cambiar entre Leer, Anotar, Dibujar y Editar,
+/// con accesos rápidos a una o dos columnas y al modo día/noche.
 private struct ModeBar: View {
     @Binding var mode: NotebookMode
+    @Binding var columns: Int
 
     var body: some View {
         HStack(spacing: 4) {
@@ -745,6 +837,24 @@ private struct ModeBar: View {
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(width: 1, height: 22)
+                .padding(.horizontal, 3)
+            Button {
+                withAnimation(.snappy) { columns = columns == 2 ? 1 : 2 }
+            } label: {
+                Image(systemName: columns == 2 ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(columns == 2 ? Theme.accent : Theme.ink)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(columns == 2 ? "Ver en una columna" : "Ver en dos columnas")
+            AppearanceToggle()
+                .frame(width: 38, height: 38)
+                .padding(.trailing, 2)
         }
         .animation(.snappy, value: mode)
         .padding(5)

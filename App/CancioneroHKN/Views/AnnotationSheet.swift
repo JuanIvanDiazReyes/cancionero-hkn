@@ -7,7 +7,8 @@ struct AnnotationSheet: View {
     let existing: [AnnotationRecord]
     let onDelete: (AnnotationRecord) -> Void
     let onDeleteAll: () -> Void
-    let onVoice: (Voice?) -> Void
+    /// Pone (o quita, si ya está igual) una marca de voz.
+    let onVoice: (Voice, VoiceMarkDetail) -> Void
     let onInstrument: (Instrument, InstrumentCue) -> Void
     let onSticker: (Sticker) -> Void
     let onNote: (String) -> Void
@@ -18,6 +19,9 @@ struct AnnotationSheet: View {
     @State private var noteText = ""
     @State private var melodyText = ""
     @AppStorage("solfege") private var solfege = true
+    @AppStorage("voiceStyle") private var styleRaw = VoiceStyle.stripe.rawValue
+    /// Palabras elegidas para marcar; `nil` = toda la línea.
+    @State private var wordSelection: ClosedRange<Int>?
 
     private let columns = [GridItem(.adaptive(minimum: 76), spacing: 10)]
 
@@ -67,23 +71,27 @@ struct AnnotationSheet: View {
                     }
 
                     section("¿Quién canta?") {
+                        stylePicker
+                        if style != .stripe && words.count > 1 { wordPicker }
                         HStack(spacing: 10) {
                             ForEach(Voice.allCases, id: \.self) { voice in
+                                let isOn = hasMark(voice)
                                 Button {
-                                    onVoice(currentVoice == voice ? nil : voice)
+                                    onVoice(voice, detail)
                                     dismiss()
                                 } label: {
-                                    Label(voice.title, systemImage: currentVoice == voice ? "checkmark.circle.fill" : "circle.fill")
+                                    Label(voice.title, systemImage: isOn ? "checkmark.circle.fill" : "circle.fill")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 12)
-                                        .background(Theme.voice(voice).opacity(currentVoice == voice ? 0.25 : 0.12),
+                                        .background(Theme.voice(voice).opacity(isOn ? 0.25 : 0.12),
                                                     in: RoundedRectangle(cornerRadius: 12))
                                         .overlay(RoundedRectangle(cornerRadius: 12)
-                                            .strokeBorder(Theme.voice(voice), lineWidth: currentVoice == voice ? 2 : 0))
+                                            .strokeBorder(Theme.voice(voice), lineWidth: isOn ? 2 : 0))
                                         .foregroundStyle(Theme.voice(voice))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityHint(isOn ? "Quita esta marca" : "Marca con \(style.title.lowercased())")
                             }
                         }
                     }
@@ -96,7 +104,7 @@ struct AnnotationSheet: View {
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(Instrument.all) { instrument in
                                 tile(title: instrument.short) {
-                                    Text(instrument.emoji).font(.title2)
+                                    InstrumentIcon(instrument: instrument, size: 24)
                                 } action: {
                                     onInstrument(instrument, cue)
                                     dismiss()
@@ -192,13 +200,101 @@ struct AnnotationSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private var currentVoice: Voice? {
-        existing.first { $0.kind == .voice }.flatMap { Voice(rawValue: $0.value) }
+    // MARK: Voz
+
+    private var style: VoiceStyle { VoiceStyle(rawValue: styleRaw) ?? .stripe }
+    private var words: [String] {
+        SongLine.wordRanges(in: lineText).map { r in String(Array(lineText)[r]) }
+    }
+    private var detail: VoiceMarkDetail { VoiceMarkDetail(style: style, words: wordSelection) }
+
+    private func hasMark(_ voice: Voice) -> Bool {
+        existing.contains { $0.kind == .voice && $0.value == voice.rawValue && VoiceMarkDetail($0.detail) == detail }
+    }
+
+    private var stylePicker: some View {
+        HStack(spacing: 8) {
+            ForEach(VoiceStyle.allCases, id: \.self) { option in
+                Button { styleRaw = option.rawValue } label: {
+                    VStack(spacing: 6) {
+                        VoiceStyleGlyph(style: option, color: style == option ? Theme.accent : Theme.secondaryInk)
+                            .frame(height: 22)
+                        Text(option.title)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(style == option ? Theme.accent : Theme.hairline, lineWidth: style == option ? 2 : 1))
+                    .foregroundStyle(style == option ? Theme.accent : Theme.ink)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(style == option ? .isSelected : [])
+            }
+        }
+    }
+
+    /// Elegir unas palabras: se toca la primera y luego la última.
+    private var wordPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(wordSelection == nil
+                 ? "Toda la línea. Para marcar solo una parte, toca la primera y la última palabra."
+                 : "Marcarás solo las palabras resaltadas.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            FlowLayout(lineSpacing: 6) {
+                ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                    let selected = wordSelection?.contains(index) ?? false
+                    Button { tapWord(index) } label: {
+                        Text(word)
+                            .font(Theme.lyricFont(16))
+                            .foregroundStyle(Theme.ink)
+                            .markedText(highlight: selected && style == .highlight ? Theme.accent : nil,
+                                        underline: selected && style == .underline ? Theme.accent : nil,
+                                        fontSize: 16)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if wordSelection != nil {
+                    Button("Toda la línea") { wordSelection = nil }
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(.plain)
+                        .padding(.leading, 4)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func tapWord(_ index: Int) {
+        if let sel = wordSelection, sel.lowerBound == sel.upperBound, sel.lowerBound != index {
+            wordSelection = min(sel.lowerBound, index)...max(sel.lowerBound, index)
+        } else if wordSelection == index...index {
+            wordSelection = nil
+        } else {
+            wordSelection = index...index
+        }
     }
 
     private func describe(_ record: AnnotationRecord) -> String {
         switch record.kind {
-        case .voice: return "Voz: " + (Voice(rawValue: record.value)?.title ?? record.value)
+        case .voice:
+            let d = VoiceMarkDetail(record.detail)
+            var text = (Voice(rawValue: record.value)?.title ?? record.value) + " · " + d.style.title
+            if d.words != nil {
+                let r = d.characterRange(in: lineText)
+                text += " · «" + String(Array(lineText)[r]) + "»"
+            }
+            return text
         case .instrument:
             let cue = record.detail.flatMap(InstrumentCue.init(rawValue:)) ?? .enters
             return (Instrument.find(record.value)?.name ?? record.value) + " · " + cue.title
@@ -245,11 +341,15 @@ private struct ExistingMarkIcon: View {
     var body: some View {
         switch record.kind {
         case .voice:
-            Circle()
-                .fill(Voice(rawValue: record.value).map(Theme.voice) ?? .gray)
-                .frame(width: 14, height: 14)
+            VoiceStyleGlyph(style: VoiceMarkDetail(record.detail).style,
+                            color: Voice(rawValue: record.value).map(Theme.voice) ?? .gray)
+                .frame(height: 18)
         case .instrument:
-            Text(Instrument.find(record.value)?.emoji ?? "🎵")
+            if let instrument = Instrument.find(record.value) {
+                InstrumentIcon(instrument: instrument, size: 18)
+            } else {
+                Text("🎵")
+            }
         case .sticker:
             if let sticker = Sticker.find(record.value) {
                 StickerGlyph(sticker: sticker, size: 15).foregroundStyle(Theme.accent)
@@ -258,6 +358,34 @@ private struct ExistingMarkIcon: View {
             Image(systemName: "music.quarternote.3").foregroundStyle(Theme.ink)
         case .note, nil:
             Image(systemName: "note.text").foregroundStyle(Theme.noteInk)
+        }
+    }
+}
+
+/// Muestra pequeña de un estilo de marca: franja, marcatextos o subrayado.
+struct VoiceStyleGlyph: View {
+    let style: VoiceStyle
+    let color: Color
+
+    var body: some View {
+        switch style {
+        case .stripe:
+            HStack(spacing: 4) {
+                Capsule().fill(color).frame(width: 3.5)
+                Text("Aa").font(.system(size: 15, weight: .semibold, design: .serif))
+            }
+            .fixedSize()
+        case .highlight:
+            Text("Aa")
+                .font(.system(size: 15, weight: .semibold, design: .serif))
+                .padding(.horizontal, 3)
+                .background(color.opacity(0.32), in: RoundedRectangle(cornerRadius: 3))
+        case .underline:
+            Text("Aa")
+                .font(.system(size: 15, weight: .semibold, design: .serif))
+                .overlay(alignment: .bottom) {
+                    Capsule().fill(color).frame(height: 2.5).offset(y: 2)
+                }
         }
     }
 }

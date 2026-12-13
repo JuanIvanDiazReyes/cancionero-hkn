@@ -181,3 +181,42 @@ struct StickerGlyph: View {
         }
     }
 }
+
+/// Botón de luna/sol: cambia al instante entre modo claro y oscuro.
+/// Mantenerlo presionado deja elegir «Automático» (como el sistema).
+struct AppearanceToggle: View {
+    @AppStorage(Appearance.storageKey) private var appearance = Appearance.system.rawValue
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button {
+            appearance = (scheme == .dark ? Appearance.light : Appearance.dark).rawValue
+        } label: {
+            Image(systemName: scheme == .dark ? "sun.max.fill" : "moon.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(scheme == .dark ? Color(hex: 0xF5C24B) : Theme.ink)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(scheme == .dark ? "Cambiar a modo día" : "Cambiar a modo noche")
+        .contextMenu {
+            Picker("Apariencia", selection: $appearance) {
+                ForEach(Appearance.allCases) { option in
+                    Label(option.name, systemImage: option.symbol).tag(option.rawValue)
+                }
+            }
+        }
+    }
+}
+
+extension Appearance {
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+}

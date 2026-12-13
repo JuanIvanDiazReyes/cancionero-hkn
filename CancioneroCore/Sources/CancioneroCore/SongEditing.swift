@@ -97,6 +97,21 @@ public extension SongLine {
         }
     }
 
+    /// Cambia el nombre de cada acorde (p. ej. para pasarlo del tono que se ve al original).
+    func mappingChords(_ transform: (String) -> String) -> SongLine {
+        switch self {
+        case let .lyric(text, chords):
+            return .lyric(text: text, chords: chords.map { PositionedChord(pos: $0.pos, chord: transform($0.chord)) })
+        case let .instrumental(label, chords, text):
+            let mapped = chords.map(transform)
+            guard mapped != chords else { return self }
+            return .instrumental(label: label, chords: mapped,
+                                 text: (label.map { "\($0): " } ?? "") + mapped.joined(separator: " "))
+        case .directive:
+            return self
+        }
+    }
+
     private var instrumentalLabel: String? {
         if case let .instrumental(label, _, _) = self { return label }
         return nil
@@ -105,6 +120,21 @@ public extension SongLine {
     private static func instrumentalLine(label: String?, chords: [String]) -> SongLine {
         let body = chords.joined(separator: " ")
         return .instrumental(label: label, chords: chords, text: label.map { "\($0): \(body)" } ?? body)
+    }
+
+    /// Posición (en letras) de cada palabra, sin los espacios.
+    public static func wordRanges(in text: String) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start: Int?
+        for (i, c) in text.enumerated() {
+            if c.isWhitespace {
+                if let s = start { ranges.append(s..<i); start = nil }
+            } else if start == nil {
+                start = i
+            }
+        }
+        if let s = start { ranges.append(s..<text.count) }
+        return ranges
     }
 
     static func wordStarts(in text: String) -> [Int] {
@@ -167,6 +197,39 @@ public extension Song {
         return copy
     }
 
+    /// Pone una línea nueva justo debajo de `anchor`.
+    func insertingLine(_ line: SongLine, after anchor: LineAnchor) -> Song {
+        guard self.line(at: anchor) != nil else { return self }
+        var copy = self
+        copy.blocks[anchor.block].lines.insert(line, at: anchor.line + 1)
+        return copy
+    }
+
+    /// Quita una línea; si era la única de su estrofa, quita la estrofa.
+    func removingLine(at anchor: LineAnchor) -> Song {
+        guard self.line(at: anchor) != nil else { return self }
+        var copy = self
+        if copy.blocks[anchor.block].lines.count == 1 {
+            copy.blocks.remove(at: anchor.block)
+        } else {
+            copy.blocks[anchor.block].lines.remove(at: anchor.line)
+        }
+        return copy
+    }
+
+    /// Pone estrofas nuevas antes de la estrofa `index` (o al final si `index` es el total).
+    func insertingBlocks(_ new: [SongBlock], at index: Int) -> Song {
+        var copy = self
+        copy.blocks.insert(contentsOf: new, at: min(max(index, 0), blocks.count))
+        return copy
+    }
+
+    /// Cómo se recorren las anotaciones y los dibujos al quitar una línea.
+    func shiftForRemovingLine(at anchor: LineAnchor) -> AnchorShift {
+        guard blocks.indices.contains(anchor.block) else { return .none }
+        return blocks[anchor.block].lines.count == 1 ? .removeBlock(anchor.block) : .removeLine(anchor)
+    }
+
     /// Una copia independiente para editar sin tocar la original.
     func duplicated(id: String, number: Int) -> Song {
         var copy = self
@@ -178,4 +241,47 @@ public extension Song {
     }
 
     static let customAlbum = "MIS CANCIONES"
+}
+
+/// Cómo cambian las posiciones de las anotaciones (y los dibujos de cada estrofa)
+/// cuando se insertan o quitan líneas y estrofas, para que sigan en su sitio.
+public enum AnchorShift: Hashable, Sendable {
+    case none
+    /// Línea nueva debajo de `after`.
+    case insertLine(after: LineAnchor)
+    case removeLine(LineAnchor)
+    /// `count` estrofas nuevas a partir de la posición `at`.
+    case insertBlocks(at: Int, count: Int)
+    case removeBlock(Int)
+
+    /// La nueva posición, o `nil` si la línea desapareció.
+    public func apply(to anchor: LineAnchor) -> LineAnchor? {
+        switch self {
+        case .none:
+            return anchor
+        case let .insertLine(after):
+            guard anchor.block == after.block, anchor.line > after.line else { return anchor }
+            return LineAnchor(block: anchor.block, line: anchor.line + 1)
+        case let .removeLine(removed):
+            guard anchor.block == removed.block else { return anchor }
+            if anchor.line == removed.line { return nil }
+            return anchor.line > removed.line ? LineAnchor(block: anchor.block, line: anchor.line - 1) : anchor
+        case let .insertBlocks(at, count):
+            return anchor.block >= at ? LineAnchor(block: anchor.block + count, line: anchor.line) : anchor
+        case let .removeBlock(removed):
+            if anchor.block == removed { return nil }
+            return anchor.block > removed ? LineAnchor(block: anchor.block - 1, line: anchor.line) : anchor
+        }
+    }
+
+    /// La nueva posición de una estrofa (para los dibujos), o `nil` si desapareció.
+    public func apply(toBlock block: Int) -> Int? {
+        switch self {
+        case .none, .insertLine, .removeLine: return block
+        case let .insertBlocks(at, count): return block >= at ? block + count : block
+        case let .removeBlock(removed):
+            if block == removed { return nil }
+            return block > removed ? block - 1 : block
+        }
+    }
 }

@@ -2,6 +2,7 @@ import CancioneroCore
 import SwiftUI
 
 /// Editar una línea: cambiar, mover, añadir o quitar acordes y corregir la letra.
+/// También inserta una línea nueva debajo o borra la línea.
 /// Los acordes se ven en el tono elegido y se guardan en el tono original.
 struct LineEditSheet: View {
     let original: SongLine
@@ -10,21 +11,49 @@ struct LineEditSheet: View {
     let display: (String) -> String
     let toOriginal: (String) -> String
     let onSave: (SongLine) -> Void
+    /// Guarda esta línea y pone `new` debajo (ya en el tono original).
+    var onInsertBelow: ((_ edited: SongLine, _ new: SongLine) -> Void)?
+    var onDeleteLine: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var line: SongLine
     @State private var text: String
     @State private var selected: Int?
     @State private var chordName = ""
+    @State private var newLineText = ""
+    @State private var newLineKind: NewLineKind = .lyric
+    @State private var confirmDelete = false
     @AppStorage("fontSize") private var fontSize: Double = 18
 
+    enum NewLineKind: String, CaseIterable, Identifiable {
+        case lyric, chords, directive
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .lyric: return "Letra"
+            case .chords: return "Solo acordes"
+            case .directive: return "Indicación"
+            }
+        }
+        var placeholder: String {
+            switch self {
+            case .lyric: return "Escribe la letra (puedes poner [G] acordes)"
+            case .chords: return "INTRO: G D Em C"
+            case .directive: return "(CORO X2)"
+            }
+        }
+    }
+
     init(line: SongLine, suggestions: [String], display: @escaping (String) -> String,
-         toOriginal: @escaping (String) -> String, onSave: @escaping (SongLine) -> Void) {
+         toOriginal: @escaping (String) -> String, onSave: @escaping (SongLine) -> Void,
+         onInsertBelow: ((SongLine, SongLine) -> Void)? = nil, onDeleteLine: (() -> Void)? = nil) {
         self.original = line
         self.suggestions = suggestions
         self.display = display
         self.toOriginal = toOriginal
         self.onSave = onSave
+        self.onInsertBelow = onInsertBelow
+        self.onDeleteLine = onDeleteLine
         _line = State(initialValue: line)
         _text = State(initialValue: line.displayText)
     }
@@ -41,6 +70,7 @@ struct LineEditSheet: View {
                         if selected != nil { selectedChordSection }
                     }
                     textSection
+                    if onInsertBelow != nil || onDeleteLine != nil { lineSection }
                 }
                 .padding()
             }
@@ -61,7 +91,15 @@ struct LineEditSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large, .medium])
+        .confirmationDialog("¿Eliminar esta línea?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Eliminar línea", role: .destructive) {
+                onDeleteLine?()
+                dismiss()
+            }
+        } message: {
+            Text("También se quitan sus anotaciones.")
+        }
     }
 
     // MARK: Vista previa
@@ -70,9 +108,22 @@ struct LineEditSheet: View {
         Group {
             switch line {
             case let .lyric(lyric, chords):
-                ChordLyricLine(text: lyric,
-                               chords: chords.map { PositionedChord(pos: $0.pos, chord: display($0.chord)) },
-                               fontSize: min(fontSize, 24))
+                VStack(alignment: .leading, spacing: 10) {
+                    TapToPlaceLyric(text: lyric,
+                                    chords: chords.map { PositionedChord(pos: $0.pos, chord: display($0.chord)) },
+                                    selected: selected, fontSize: max(min(fontSize, 26), 20),
+                                    onTapPosition: tapPosition,
+                                    onTapChord: { index in
+                                        selected = selected == index ? nil : index
+                                        chordName = display(chords[index].chord)
+                                    })
+                    Label(selected == nil
+                          ? "Toca una letra para poner un acorde ahí."
+                          : "Toca otra letra para mover el acorde, o tócalo para soltarlo.",
+                          systemImage: "hand.tap")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             case let .instrumental(_, chords, _):
                 Text(chords.map(display).joined(separator: "   "))
                     .font(Theme.chordFont(min(fontSize, 24)))
@@ -98,7 +149,7 @@ struct LineEditSheet: View {
     }
 
     private var chordsSection: some View {
-        section("Acordes · toca uno para cambiarlo") {
+        section(chordNames.isEmpty ? "Acordes · todavía no hay" : "Acordes · toca uno para cambiarlo") {
             FlowLayout(lineSpacing: 8) {
                 ForEach(Array(chordNames.enumerated()), id: \.offset) { index, name in
                     Button {
@@ -123,37 +174,50 @@ struct LineEditSheet: View {
                     .buttonStyle(.plain)
                     .padding(.trailing, 8)
                 }
-                Menu {
-                    addMenu
-                } label: {
-                    Label("Añadir", systemImage: "plus")
+                Button { addNew() } label: {
+                    Label(isLyric ? "Al final" : "Añadir", systemImage: "plus")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 13)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
                 }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    @ViewBuilder
-    private var addMenu: some View {
-        if case let .lyric(lyric, _) = line {
-            let starts = wordStarts(lyric)
-            Section("Acorde nuevo sobre…") {
-                ForEach(Array(starts.prefix(20)), id: \.self) { pos in
-                    Button(word(in: lyric, at: pos)) { add(at: pos) }
-                }
-                Button("Final de la línea") { add(at: lyric.count) }
+    private var isLyric: Bool {
+        if case .lyric = line { return true }
+        return false
+    }
+
+    /// Nombre para un acorde nuevo: el último elegido o el primero de la canción.
+    private var newChordName: String {
+        let typed = chordName.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? (suggestions.first ?? "C") : typed
+    }
+
+    private func addNew() {
+        if case let .lyric(lyric, _) = line { add(at: lyric.count) } else { add(at: 0) }
+    }
+
+    /// Tocar una letra: mueve ahí el acorde seleccionado o pone uno nuevo.
+    private func tapPosition(_ pos: Int) {
+        guard case let .lyric(_, chords) = line else { return }
+        if let index = selected, chords.indices.contains(index) {
+            let name = chords[index].chord
+            line = line.movingChord(at: index, by: pos - chords[index].pos)
+            if case let .lyric(_, moved) = line {
+                selected = moved.lastIndex { $0.pos == pos && $0.chord == name }
             }
         } else {
-            Button("Al final") { add(at: 0) }
+            add(at: pos)
         }
     }
 
     private func add(at pos: Int) {
-        let name = suggestions.first ?? "C"
+        let name = newChordName
         line = line.addingChord(toOriginal(name), at: pos)
         // Selecciona el acorde nuevo para cambiarle el nombre.
         if case let .lyric(_, chords) = line {
@@ -177,6 +241,15 @@ struct LineEditSheet: View {
                     Button("Cambiar", action: applyName)
                         .buttonStyle(.borderedProminent)
                         .disabled(chordName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ChordKeyboard(name: chordName) { name in
+                    chordName = name
+                    applyName()
+                }
+                if !suggestions.isEmpty {
+                    Text("De esta canción")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -276,6 +349,68 @@ struct LineEditSheet: View {
         }
     }
 
+    // MARK: Línea nueva y borrar
+
+    private var lineSection: some View {
+        section("Agregar línea debajo") {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("Tipo", selection: $newLineKind) {
+                    ForEach(NewLineKind.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                TextField(newLineKind.placeholder, text: $newLineText, axis: .vertical)
+                    .font(newLineKind == .lyric ? Theme.lyricFont(17) : .system(.body, design: .rounded))
+                    .lineLimit(1...3)
+                    .autocorrectionDisabled(newLineKind == .chords)
+                    .padding(12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
+                if newLineKind == .lyric {
+                    Text("Después de insertarla podrás tocar sus letras para ponerle acordes.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    if onDeleteLine != nil {
+                        Button(role: .destructive) { confirmDelete = true } label: {
+                            Label("Eliminar esta línea", systemImage: "trash")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Spacer()
+                    if onInsertBelow != nil {
+                        Button {
+                            onInsertBelow?(line, newLine)
+                            dismiss()
+                        } label: {
+                            Label("Insertar", systemImage: "text.insert")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(newLineText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    /// La línea nueva, con sus acordes pasados al tono original.
+    private var newLine: SongLine {
+        let text = newLineText.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+        switch newLineKind {
+        case .directive:
+            return .directive(text: text)
+        case .chords:
+            return SongText.line(from: "| " + text).mappingChords(toOriginal)
+        case .lyric:
+            let escaped = text.hasPrefix("|") || text.hasPrefix(">") ? "\\" + text : text
+            return SongText.line(from: escaped).mappingChords(toOriginal)
+        }
+    }
+
     private var textTitle: String {
         switch line {
         case .lyric: return "Letra"
@@ -285,20 +420,6 @@ struct LineEditSheet: View {
     }
 
     // MARK: Ayudas
-
-    private func wordStarts(_ text: String) -> [Int] {
-        var starts: [Int] = []
-        var previous: Character = " "
-        for (i, c) in text.enumerated() {
-            if !c.isWhitespace && previous.isWhitespace { starts.append(i) }
-            previous = c
-        }
-        return starts
-    }
-
-    private func word(in text: String, at pos: Int) -> String {
-        String(text.dropFirst(pos).prefix { !$0.isWhitespace })
-    }
 
     private func syllable(in text: String, at pos: Int) -> String {
         let s = String(text.dropFirst(pos).prefix { !$0.isWhitespace }.prefix(6))

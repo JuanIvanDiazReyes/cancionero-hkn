@@ -77,6 +77,10 @@ struct SongListView: View {
                         Label("Ajustes", systemImage: "gearshape")
                     }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    AppearanceToggle()
+                        .frame(width: 32, height: 32)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { creating = true } label: {
                         Label("Nueva canción", systemImage: "square.and.pencil")
