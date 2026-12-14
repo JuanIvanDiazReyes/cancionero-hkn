@@ -48,6 +48,7 @@ struct SongDetailView: View {
     @Query(sort: \SetListRecord.createdAt) private var setLists: [SetListRecord]
     @Query private var linkRecords: [SongLinkRecord]
     @StateObject private var metronome = Metronome()
+    @StateObject private var scroller = AutoScroller()
     @AppStorage("fontSize") private var fontSize: Double = 18
     @AppStorage("showChords") private var showChords = true
     @AppStorage("fingerDraws") private var fingerDraws = UIDevice.current.userInterfaceIdiom == .phone
@@ -67,6 +68,7 @@ struct SongDetailView: View {
     @State private var showLinks = false
     @State private var chordToShow: ChordRequest?
     @State private var newStanzaAt: StanzaSlot?
+    @State private var showPDF = false
 
     static let baseFontSize = 18.0
 
@@ -89,7 +91,19 @@ struct SongDetailView: View {
     private var isCustom: Bool { editRecord?.isCustom == true }
     private var isEditedOriginal: Bool { editRecord != nil && !isCustom }
 
-    private var settings: ChordSettings { records.first?.settings ?? ChordSettings() }
+    /// La lista desde la que se abrió la canción (si es una lista propia): el tono puede ser distinto ahí.
+    private var activeList: SetListRecord? {
+        guard let id = queue?.listID else { return nil }
+        return setLists.first { $0.id == id }
+    }
+    private var listTranspose: Int? { activeList?.transpose(for: song.id) }
+
+    /// Tono, cejilla y notación: los de la canción, con el tono de la lista si tiene uno.
+    private var settings: ChordSettings {
+        var s = records.first?.settings ?? ChordSettings()
+        if let t = listTranspose { s.transpose = t }
+        return s
+    }
     private var presentation: SongPresentation { SongPresentation(song: song, settings: settings) }
     private var annotationsByLine: [LineAnchor: [AnnotationRecord]] {
         Dictionary(grouping: annotationRecords, by: \.anchor)
@@ -114,13 +128,14 @@ struct SongDetailView: View {
                     AddStanzaButton { newStanzaAt = StanzaSlot(index: 0) }
                 }
             }
+            .background(ScrollViewFinder { scroller.scrollView = $0 })
             // En modo Leer, tocar un acorde muestra cómo se toca.
             .environment(\.onTapChord, chordTapAction)
             .padding(.leading, 30)
             .padding(.trailing, 18)
             .padding(.top, 12)
             .padding(.bottom, (mode == .draw ? 150 : 90) + (metronome.isPlaying ? 50 : 0)
-                     + (queue != nil && mode == .read ? 50 : 0))
+                     + (queue != nil && mode == .read ? 50 : 0) + (scroller.isActive ? 50 : 0))
             .frame(maxWidth: columns == 2 ? 1500 : 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -137,15 +152,21 @@ struct SongDetailView: View {
                     MetronomePill(metronome: metronome, onTap: { showTempo = true })
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                if scroller.isActive {
+                    AutoScrollPill(scroller: scroller)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 if let queue, mode == .read {
                     QueueBar(queue: queue, onOpen: onOpen)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                ModeBar(mode: $mode, columns: $columns)
+                ModeBar(mode: $mode, columns: $columns, showChords: $showChords,
+                        isScrolling: scroller.isActive, onAutoScroll: toggleAutoScroll)
             }
             .padding(.bottom, 10)
             .animation(.snappy, value: mode)
             .animation(.snappy, value: metronome.isPlaying)
+            .animation(.snappy, value: scroller.isActive)
         }
         .overlay {
             if let zoomHUD {
@@ -214,7 +235,7 @@ struct SongDetailView: View {
                        soundingAccidentals: presentation.soundingKey?.preferredAccidentals ?? .sharps)
         }
         .sheet(isPresented: $showLinks) {
-            LinksSheet(songTitle: song.displayTitle, links: linkRecords,
+            LinksSheet(songTitle: song.displayTitle, searchQuery: searchQuery, links: linkRecords,
                        onAdd: { url, title in
                            context.insert(SongLinkRecord(songID: song.id, url: url.absoluteString, title: title))
                            try? context.save()
@@ -237,8 +258,22 @@ struct SongDetailView: View {
         } message: {
             Text("Se borran también sus anotaciones y dibujos. No se puede deshacer.")
         }
-        .onAppear(perform: syncMetronome)
-        .onDisappear { metronome.stop() }
+        .sheet(isPresented: $showPDF) {
+            PDFExportSheet(title: song.displayTitle,
+                           songs: [PDFSong(presentation: presentation, bpm: records.first?.bpm,
+                                           timeSignature: records.first?.bpm == nil ? nil
+                                               : records.first?.timeSignature.description)])
+        }
+        .onAppear {
+            syncMetronome()
+            scroller.fontSize = fontSize
+        }
+        .onChange(of: fontSize) { scroller.fontSize = fontSize }
+        .onChange(of: mode) { if mode != .read { scroller.pause() } }
+        .onDisappear {
+            metronome.stop()
+            scroller.stop()
+        }
     }
 
     // MARK: Acordes
@@ -460,11 +495,14 @@ struct SongDetailView: View {
                           },
                           onDelete: delete)
                     .overlay {
-                        BlockCanvas(initialData: drawingRecords.first { $0.block == index }?.data,
-                                    isEditable: mode == .draw, tool: tool, fingerDraws: fingerDraws,
-                                    onChange: { saveDrawing($0, block: index) })
-                            .allowsHitTesting(mode == .draw)
-                            .id("\(index)-\(canvasGeneration)")
+                        // Sin acordes la letra se recorre: los dibujos quedarían fuera de lugar.
+                        if showChords || mode == .draw {
+                            BlockCanvas(initialData: drawingRecords.first { $0.block == index }?.data,
+                                        isEditable: mode == .draw, tool: tool, fingerDraws: fingerDraws,
+                                        onChange: { saveDrawing($0, block: index) })
+                                .allowsHitTesting(mode == .draw)
+                                .id("\(index)-\(canvasGeneration)")
+                        }
                     }
                 if mode == .edit {
                     AddStanzaButton { newStanzaAt = StanzaSlot(index: index + 1) }
@@ -534,8 +572,16 @@ struct SongDetailView: View {
             }
             FlowLayout {
                 Group {
-                    if let key = presentation.soundingKey {
-                        Chip(text: "Tono \(key.name(presentation.accidentals))", systemImage: "music.note")
+                    Menu {
+                        songKeyMenu
+                    } label: {
+                        Chip(text: presentation.soundingKey.map { "Tono \($0.name(presentation.accidentals))" } ?? "Elegir tono",
+                             systemImage: "music.note")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Corrige el tono que se muestra, sin mover los acordes")
+                    if let list = activeList, listTranspose != nil {
+                        Chip(text: "Tono de «\(list.name)»", systemImage: "list.number", tint: .orange)
                     }
                     Chip(text: presentation.capo == 0 ? "Sin cejilla" : "Cejilla \(presentation.capo)",
                          systemImage: "guitars")
@@ -615,7 +661,7 @@ struct SongDetailView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if !song.chordDefinitions.isEmpty {
+            if !song.chordDefinitions.isEmpty && showChords {
                 Text(song.chordDefinitions.sorted { $0.key < $1.key }
                     .map { "\(presentation.chord($0.key))  \($0.value)" }.joined(separator: "     "))
                     .font(.caption.monospaced())
@@ -685,6 +731,57 @@ struct SongDetailView: View {
         }
     }
 
+    /// Corregir el «Tono» que se muestra cuando el primer acorde engaña. No cambia los acordes:
+    /// guarda en la canción en qué tono están escritos.
+    @ViewBuilder
+    private var songKeyMenu: some View {
+        Section("¿En qué tono suena? (no mueve los acordes)") {
+            Menu("Mayores") {
+                ForEach(Key.all.filter { !$0.isMinor }, id: \.self) { key in songKeyButton(key) }
+            }
+            Menu("Menores") {
+                ForEach(Key.all.filter(\.isMinor), id: \.self) { key in songKeyButton(key) }
+            }
+            if song.key != nil {
+                Button {
+                    var edited = song
+                    edited.key = nil
+                    save(edited)
+                } label: {
+                    Label("Detectar con el primer acorde", systemImage: "wand.and.stars")
+                }
+            }
+        }
+    }
+
+    private func songKeyButton(_ key: Key) -> some View {
+        Button {
+            var edited = song
+            edited.key = presentation.writtenKey(forSounding: key).name()
+            save(edited)
+        } label: {
+            if key == presentation.soundingKey {
+                Label(key.name(), systemImage: "checkmark")
+            } else {
+                Text(key.name())
+            }
+        }
+    }
+
+    // MARK: Desplazamiento y búsqueda
+
+    private func toggleAutoScroll() {
+        if scroller.isActive {
+            scroller.stop()
+        } else {
+            mode = .read
+            scroller.fontSize = fontSize
+            scroller.start()
+        }
+    }
+
+    private var searchQuery: String { SongLinks.searchQuery(title: song.displayTitle, album: song.album) }
+
     private func keyLabel(_ key: Key, _ shift: Int) -> String {
         let name = key.name()
         switch shift {
@@ -731,6 +828,23 @@ struct SongDetailView: View {
             }
             Button(action: duplicate) {
                 Label("Duplicar como mi versión", systemImage: "plus.square.on.square")
+            }
+            Button { showPDF = true } label: {
+                Label("Exportar PDF", systemImage: "doc.richtext")
+            }
+            Menu {
+                Button {
+                    if let url = SongLinks.searchURL(.spotify, query: searchQuery) { openURL(url) }
+                } label: {
+                    Label("Spotify", systemImage: LinkKind.spotify.systemImage)
+                }
+                Button {
+                    if let url = SongLinks.searchURL(.youtube, query: searchQuery) { openURL(url) }
+                } label: {
+                    Label("YouTube", systemImage: LinkKind.youtube.systemImage)
+                }
+            } label: {
+                Label("Buscar la canción", systemImage: "magnifyingglass")
             }
             if isEditedOriginal {
                 Button(role: .destructive, action: restoreOriginal) {
@@ -779,6 +893,23 @@ struct SongDetailView: View {
                 Label("Tamaño normal", systemImage: "1.magnifyingglass")
             }
             Toggle("Mostrar acordes", isOn: $showChords)
+            Toggle("Dos columnas", isOn: Binding(get: { columns == 2 }, set: { columns = $0 ? 2 : 1 }))
+            Button(action: toggleAutoScroll) {
+                Label(scroller.isActive ? "Quitar desplazamiento automático" : "Desplazamiento automático",
+                      systemImage: "arrow.down.circle")
+            }
+        }
+        if let list = activeList {
+            Section("Lista «\(list.name)»: el tono se guarda solo en esta lista") {
+                if listTranspose != nil {
+                    Button {
+                        list.setTranspose(nil, for: song.id)
+                        try? context.save()
+                    } label: {
+                        Label("Usar el tono normal de la canción", systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
         }
         if !settings.isDefault {
             Button("Volver al tono original", role: .destructive) {
@@ -793,6 +924,7 @@ struct SongDetailView: View {
     }
 
     /// Cambia los ajustes de esta canción y los guarda.
+    /// Abierta desde una lista propia, el tono se guarda solo en esa lista; la cejilla y la notación, en la canción.
     private func change(_ update: (inout ChordSettings) -> Void) {
         let record: SongSettingsRecord
         if let existing = records.first {
@@ -801,10 +933,15 @@ struct SongDetailView: View {
             record = SongSettingsRecord(songID: song.id)
             context.insert(record)
         }
-        var s = record.settings
+        var s = settings
         update(&s)
         // Mantiene el tono entre -6 y +5 semitonos (una octava).
         s.transpose = ((s.transpose + 6) % 12 + 12) % 12 - 6
+        if let list = activeList {
+            let songTranspose = record.transpose
+            list.setTranspose(s.transpose == songTranspose ? nil : s.transpose, for: song.id)
+            s.transpose = songTranspose
+        }
         record.settings = s
         try? context.save()
     }
@@ -815,6 +952,10 @@ struct SongDetailView: View {
 private struct ModeBar: View {
     @Binding var mode: NotebookMode
     @Binding var columns: Int
+    @Binding var showChords: Bool
+    let isScrolling: Bool
+    let onAutoScroll: () -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         HStack(spacing: 4) {
@@ -841,17 +982,41 @@ private struct ModeBar: View {
                 .fill(Theme.hairline)
                 .frame(width: 1, height: 22)
                 .padding(.horizontal, 3)
+            // En iPhone no caben todos: las dos columnas quedan en el menú de opciones.
+            if sizeClass != .compact {
+                Button {
+                    withAnimation(.snappy) { columns = columns == 2 ? 1 : 2 }
+                } label: {
+                    Image(systemName: columns == 2 ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .foregroundStyle(columns == 2 ? Theme.accent : Theme.ink)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(columns == 2 ? "Ver en una columna" : "Ver en dos columnas")
+            }
             Button {
-                withAnimation(.snappy) { columns = columns == 2 ? 1 : 2 }
+                withAnimation(.snappy) { showChords.toggle() }
             } label: {
-                Image(systemName: columns == 2 ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                Image(systemName: "music.mic")
                     .font(.subheadline.weight(.semibold))
                     .frame(width: 38, height: 38)
-                    .foregroundStyle(columns == 2 ? Theme.accent : Theme.ink)
+                    .background(showChords ? .clear : Theme.accent.opacity(0.15), in: Circle())
+                    .foregroundStyle(showChords ? Theme.ink : Theme.accent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showChords ? "Solo letra (ocultar acordes)" : "Mostrar acordes")
+            .accessibilityAddTraits(showChords ? [] : .isSelected)
+            Button(action: onAutoScroll) {
+                Image(systemName: isScrolling ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 38, height: 38)
+                    .foregroundStyle(isScrolling ? Theme.accent : Theme.ink)
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(columns == 2 ? "Ver en una columna" : "Ver en dos columnas")
+            .accessibilityLabel(isScrolling ? "Quitar desplazamiento automático" : "Desplazamiento automático")
             AppearanceToggle()
                 .frame(width: 38, height: 38)
                 .padding(.trailing, 2)

@@ -54,6 +54,20 @@ public struct Key: Hashable, Sendable {
         Note.name(tonic, accidentals ?? preferredAccidentals) + (isMinor ? "m" : "")
     }
 
+    /// Lee un nombre de tonalidad como "G", "F#m", "Bb" o "Ebm".
+    public static func parse(_ text: String) -> Key? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let m = Transposer.firstNote(in: t), m.range.lowerBound == t.startIndex else { return nil }
+        let rest = t[m.range.upperBound...]
+        guard rest.isEmpty || rest == "m" else { return nil }
+        return Key(tonic: m.semitone, isMinor: rest == "m")
+    }
+
+    /// Las 24 tonalidades (12 mayores y 12 menores).
+    public static var all: [Key] {
+        (0..<12).map { Key(tonic: $0, isMinor: false) } + (0..<12).map { Key(tonic: $0, isMinor: true) }
+    }
+
     /// Tonalidad aproximada: la del primer acorde de la canción.
     public static func guess(from chords: [String]) -> Key? {
         for chord in chords {

@@ -25,9 +25,12 @@ public struct Song: Codable, Identifiable, Hashable, Sendable {
     /// Diagramas de acordes poco comunes, p. ej. "Am7": "x02010".
     public var chordDefinitions: [String: String]
     public var blocks: [SongBlock]
+    /// Tonalidad de los acordes tal como están escritos (p. ej. "G" o "Em"), elegida por el usuario.
+    /// `nil` = se adivina con el primer acorde. Cambiarla no mueve los acordes.
+    public var key: String?
 
     public init(id: String, number: Int, title: String, album: String, capo: Int? = nil,
-                chordDefinitions: [String: String] = [:], blocks: [SongBlock]) {
+                chordDefinitions: [String: String] = [:], blocks: [SongBlock], key: String? = nil) {
         self.id = id
         self.number = number
         self.title = title
@@ -35,6 +38,7 @@ public struct Song: Codable, Identifiable, Hashable, Sendable {
         self.capo = capo
         self.chordDefinitions = chordDefinitions
         self.blocks = blocks
+        self.key = key
     }
 
     /// Todo el texto cantado, para buscar por letra.

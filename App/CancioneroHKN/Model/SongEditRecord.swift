@@ -33,11 +33,12 @@ final class SongEditRecord {
 
     /// Guarda una canción escrita por el usuario en «Mis canciones».
     @discardableResult
-    static func insertCustom(title: String, blocks: [SongBlock], into context: ModelContext) -> Song {
+    static func insertCustom(title: String, blocks: [SongBlock], capo: Int? = nil, key: String? = nil,
+                             into context: ModelContext) -> Song {
         let customs = ((try? context.fetch(FetchDescriptor<SongEditRecord>())) ?? []).filter(\.isCustom)
         let number = max(firstCustomNumber - 1, customs.compactMap { $0.song?.number }.max() ?? 0) + 1
         let song = Song(id: "mi-" + UUID().uuidString.prefix(8).lowercased(), number: number, title: title,
-                        album: Song.customAlbum, blocks: blocks)
+                        album: Song.customAlbum, capo: capo, blocks: blocks, key: key)
         context.insert(SongEditRecord(song: song, isCustom: true))
         try? context.save()
         return song

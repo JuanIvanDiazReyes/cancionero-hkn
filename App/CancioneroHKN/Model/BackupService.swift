@@ -24,9 +24,8 @@ enum BackupService {
             },
             favorites: try context.fetch(FetchDescriptor<FavoriteRecord>(sortBy: [SortDescriptor(\.createdAt)]))
                 .map(\.songID),
-            setLists: try context.fetch(FetchDescriptor<SetListRecord>(sortBy: [SortDescriptor(\.createdAt)])).map {
-                .init(id: $0.id, name: $0.name, songIDs: $0.songIDs, createdAt: $0.createdAt)
-            },
+            setLists: try context.fetch(FetchDescriptor<SetListRecord>(sortBy: [SortDescriptor(\.createdAt)]))
+                .map(\.backup),
             links: try context.fetch(FetchDescriptor<SongLinkRecord>(sortBy: [SortDescriptor(\.createdAt)])).map {
                 .init(songID: $0.songID, url: $0.url, title: $0.title, createdAt: $0.createdAt)
             }
@@ -73,7 +72,8 @@ enum BackupService {
             context.insert(r)
         }
         for l in backup.setLists {
-            context.insert(SetListRecord(id: l.id, name: l.name, songIDs: l.songIDs, createdAt: l.createdAt))
+            context.insert(SetListRecord(id: l.id, name: l.name, songIDs: l.songIDs, createdAt: l.createdAt,
+                                         transposes: l.transposes ?? [:]))
         }
         for l in backup.links {
             context.insert(SongLinkRecord(songID: l.songID, url: l.url, title: l.title, createdAt: l.createdAt))
@@ -114,6 +114,25 @@ enum BackupService {
         }
         try LibraryStore.shared.replace(songs: result.songs, name: result.name)
         try restore(result.notebook, into: context)
+    }
+
+    /// Una lista con sus canciones (como se ven en la app) para mandarla a otra persona.
+    static func makeListFile(_ list: SetListRecord, library: SongLibrary, from context: ModelContext) throws -> CteaFile {
+        let customIDs = Set(try context.fetch(FetchDescriptor<SongEditRecord>()).filter(\.isCustom).map(\.songID))
+        let all = try makeBackup(from: context)
+        return CteaFile.sharing(list: list.backup, songs: list.songIDs.compactMap { library.song(id: $0) },
+                                customIDs: customIDs, settings: all.settings, links: all.links)
+    }
+
+    /// Escribe un archivo con el nombre dado en una carpeta temporal para compartirlo.
+    static func temporaryURL(for file: CteaFile, named name: String) throws -> URL {
+        let safeName = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "export", directoryHint: .isDirectory)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "\(safeName).\(CteaFile.fileExtension)")
+        try file.encoded().write(to: url, options: .atomic)
+        return url
     }
 
     /// Escribe el archivo en una carpeta temporal para compartirlo.

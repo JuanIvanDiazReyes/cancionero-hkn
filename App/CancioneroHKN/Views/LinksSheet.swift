@@ -27,6 +27,8 @@ extension LinkKind {
 /// Links de una canción: pegar, ver y abrir en Spotify, YouTube o Drive.
 struct LinksSheet: View {
     let songTitle: String
+    /// Texto para buscar la canción en Spotify o YouTube.
+    var searchQuery: String = ""
     let links: [SongLinkRecord]
     let onAdd: (URL, String) -> Void
     let onDelete: (SongLinkRecord) -> Void
@@ -44,6 +46,7 @@ struct LinksSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     addCard
+                    if !searchQuery.isEmpty { searchCard }
                     if !links.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("GUARDADOS")
@@ -123,6 +126,37 @@ struct LinksSheet: View {
         .padding(16)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.hairline))
+    }
+
+    /// Abre la búsqueda en Spotify o YouTube; desde ahí se copia el link y se pega arriba.
+    private var searchCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("BUSCAR LA CANCIÓN")
+                .font(.caption.weight(.bold))
+                .tracking(0.8)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                searchButton(.spotify, "Spotify")
+                searchButton(.youtube, "YouTube")
+            }
+            Text("Busca «\(searchQuery)». Cuando encuentres la versión, toca Compartir › Copiar link y pégalo arriba.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func searchButton(_ kind: LinkKind, _ name: String) -> some View {
+        Button {
+            if let url = SongLinks.searchURL(kind, query: searchQuery) { openURL(url) }
+        } label: {
+            Label("Buscar en \(name)", systemImage: kind.systemImage)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(kind.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(kind.tint)
+        }
+        .buttonStyle(.plain)
     }
 
     private func row(_ link: SongLinkRecord) -> some View {
