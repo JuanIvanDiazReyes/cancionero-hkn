@@ -13,7 +13,7 @@ listas para el servicio y exportación a PDF.
 ## Qué puede hacer
 
 ### Leer y tocar
-- Lista de canciones con búsqueda, filtros (favoritas, mis canciones, con anotaciones) y listas.
+- Lista de canciones con búsqueda y filtros (todas, favoritas o una lista).
 - Letra con acordes encima, zoom, **una o dos columnas** y modo **solo letra** (oculta los acordes).
 - **Cambio de tono** con ♯/♭, cejilla, y etiqueta de **Tono** que se puede corregir a mano.
 - **Diagramas de acordes** de guitarra y piano al tocar un acorde.
@@ -25,8 +25,8 @@ listas para el servicio y exportación a PDF.
 ### Anotar (cuaderno)
 - **¿Quién canta?**: franja, **marcatextos** o **subrayado** en rosa (mujer), azul (hombre) o morado (juntos),
   en toda la línea o solo en unas palabras.
-- **Instrumentos**: entradas y salidas de guitarra, piano, bajo, batería, **cajón**, **shakers** y más.
-- Iconos (repetir, pausa, dinámica…), notas de texto, melodías en pentagrama y dibujo libre con Apple Pencil.
+- **Instrumentos**: cuándo entra o sale guitarra, piano, bajo, batería, **cajón**, **shakers**, cuerdas, vientos, palmas y más.
+- Iconos (repetir, x2, pausa, dinámicas como p, f o cresc.…), notas de texto, melodías en pentagrama y dibujo libre con Apple Pencil.
 
 ### Editar
 - Modo **Editar**: tocar una letra para poner o mover un acorde, teclado de acordes (nota, ♯/♭, tipo y bajo),
