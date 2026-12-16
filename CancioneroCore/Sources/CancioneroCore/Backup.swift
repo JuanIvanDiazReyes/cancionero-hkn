@@ -121,12 +121,16 @@ public struct Backup: Codable, Equatable, Sendable {
         public var name: String
         public var songIDs: [String]
         public var createdAt: Date
+        /// Semitonos de cada canción solo dentro de esta lista (id → transposición).
+        /// Las copias anteriores no traen este campo.
+        public var transposes: [String: Int]?
 
-        public init(id: UUID, name: String, songIDs: [String], createdAt: Date) {
+        public init(id: UUID, name: String, songIDs: [String], createdAt: Date, transposes: [String: Int]? = nil) {
             self.id = id
             self.name = name
             self.songIDs = songIDs
             self.createdAt = createdAt
+            self.transposes = transposes
         }
     }
 

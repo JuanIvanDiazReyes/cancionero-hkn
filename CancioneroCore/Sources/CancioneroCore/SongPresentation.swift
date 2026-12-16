@@ -31,8 +31,14 @@ public struct SongPresentation: Sendable {
     public var originalCapo: Int { song.capo ?? 0 }
     public var capo: Int { settings.capo ?? originalCapo }
 
-    /// Tonalidad de las posiciones escritas en el cancionero original.
-    public var originalShapesKey: Key? { Key.guess(from: song.allChords) }
+    /// Tonalidad de las posiciones escritas: la que eligió el usuario o, si no, la del primer acorde.
+    public var originalShapesKey: Key? { song.key.flatMap(Key.parse) ?? Key.guess(from: song.allChords) }
+
+    /// Tonalidad escrita que hace que la canción suene en `sounding` con la cejilla original
+    /// y el cambio de tono actual. Sirve para corregir el «Tono» sin mover los acordes.
+    public func writtenKey(forSounding sounding: Key) -> Key {
+        sounding.transposed(by: -(originalCapo + settings.transpose))
+    }
 
     /// Tonalidad que suena (posiciones + cejilla), ya transpuesta.
     public var soundingKey: Key? {

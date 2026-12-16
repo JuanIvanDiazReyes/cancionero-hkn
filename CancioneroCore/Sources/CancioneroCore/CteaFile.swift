@@ -189,3 +189,26 @@ public extension Song {
     /// Las canciones creadas por el usuario se numeran a partir de 1001.
     static let firstCustomNumber = 1001
 }
+
+public extension CteaFile {
+    /// Una lista con sus canciones, para mandarla a otra persona que use CTEA.
+    /// - `songs`: las canciones de la lista tal como las ve el usuario (con sus ediciones).
+    ///   Las propias (`customIDs`) van como canciones propias; las demás, como cancionero.
+    /// - Se agregan los tempos, cejillas y links de esas canciones, pero no anotaciones ni dibujos.
+    static func sharing(list: Backup.SetList, songs: [Song], customIDs: Set<String>,
+                        settings: [Backup.SongSettings], links: [Backup.Link],
+                        exportedAt: Date = Date()) -> CteaFile {
+        let ids = Set(songs.map(\.id))
+        var seen = Set<String>()
+        let unique = songs.filter { seen.insert($0.id).inserted }
+        let notebook = Backup(
+            exportedAt: exportedAt,
+            settings: settings.filter { ids.contains($0.songID) },
+            songs: unique.filter { customIDs.contains($0.id) }.map { Backup.EditedSong(song: $0, isCustom: true) },
+            setLists: [list],
+            links: links.filter { ids.contains($0.songID) }
+        )
+        return CteaFile(name: list.name, exportedAt: exportedAt,
+                        songs: unique.filter { !customIDs.contains($0.id) }, notebook: notebook)
+    }
+}

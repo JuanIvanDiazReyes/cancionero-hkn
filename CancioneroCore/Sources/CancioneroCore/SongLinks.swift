@@ -49,3 +49,31 @@ public enum SongLinks {
         return url
     }
 }
+
+public extension SongLinks {
+    /// Búsqueda de la canción en Spotify o YouTube (abre la app si está instalada). No necesita cuenta.
+    static func searchURL(_ kind: LinkKind, query: String) -> URL? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nil }
+        switch kind {
+        case .spotify:
+            var allowed = CharacterSet.urlPathAllowed
+            allowed.remove(charactersIn: "/?#")
+            guard let encoded = q.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            return URL(string: "https://open.spotify.com/search/" + encoded)
+        case .youtube:
+            var c = URLComponents(string: "https://www.youtube.com/results")
+            c?.queryItems = [URLQueryItem(name: "search_query", value: q)]
+            return c?.url
+        default:
+            return nil
+        }
+    }
+
+    /// Texto para buscar una canción: título y álbum (sin el álbum de canciones propias).
+    static func searchQuery(title: String, album: String) -> String {
+        let a = album.trimmingCharacters(in: .whitespaces)
+        if a.isEmpty || a == Song.customAlbum { return title }
+        return "\(title) \(a.capitalized(with: Locale(identifier: "es")))"
+    }
+}

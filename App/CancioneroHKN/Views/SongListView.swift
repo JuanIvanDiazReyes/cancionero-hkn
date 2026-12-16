@@ -24,6 +24,10 @@ struct SongListView: View {
     @State private var listName = ""
     @State private var addingSongsTo: SetListRecord?
     @State private var confirmDeleteList = false
+    @State private var pasting = false
+    @State private var sharing: SharedFile?
+    @State private var pdfList: SetListRecord?
+    @State private var message: String?
 
     private var favoriteIDs: Set<String> { Set(favorites.map(\.songID)) }
 
@@ -77,16 +81,48 @@ struct SongListView: View {
                         Label("Ajustes", systemImage: "gearshape")
                     }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    AppearanceToggle()
+                        .frame(width: 32, height: 32)
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { creating = true } label: {
+                    Menu {
+                        Button { creating = true } label: {
+                            Label("Escribir canción", systemImage: "square.and.pencil")
+                        }
+                        Button { pasting = true } label: {
+                            Label("Pegar canción desde texto", systemImage: "doc.on.clipboard")
+                        }
+                    } label: {
                         Label("Nueva canción", systemImage: "square.and.pencil")
+                    } primaryAction: {
+                        creating = true
                     }
                 }
             }
             .sheet(isPresented: $creating) {
                 SongEditorSheet(heading: "Nueva canción", title: "", blocks: [], onSave: create)
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $pasting) {
+                PasteSongSheet { title, blocks, capo, key in
+                    selectedID = SongEditRecord.insertCustom(title: title, blocks: blocks, capo: capo, key: key,
+                                                             into: context).id
+                }
+            }
+            .sheet(item: $sharing) { file in
+                ActivityView(url: file.url)
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
+            .sheet(item: $pdfList) { list in
+                PDFExportSheet(title: list.name,
+                               songs: PDFSong.make(list.songIDs.compactMap { library.song(id: $0) },
+                                                   context: context, list: list))
+            }
+            .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("OK", role: .cancel) {}
+            }
+            .sheet(isPresented: $showSettings) { SettingsView(library: library) }
             .sheet(item: $addingSongsTo) { list in
                 AddSongsSheet(library: library, listName: list.name, existing: Set(list.songIDs)) { ids in
                     list.songIDs += ids
@@ -163,7 +199,7 @@ struct SongListView: View {
             let songs = visibleSongs
             Section {
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-                    row(song, position: index + 1)
+                    row(song, position: index + 1, listKey: listKey(song, in: list))
                 }
                 .onMove { source, destination in
                     list.songIDs = list.songIDs.moving(from: source, to: destination)
@@ -184,6 +220,17 @@ struct SongListView: View {
                         Button { startNaming(.rename(list.id)) } label: {
                             Label("Cambiar nombre", systemImage: "pencil")
                         }
+                        Button { duplicate(list) } label: {
+                            Label("Duplicar lista", systemImage: "plus.square.on.square")
+                        }
+                        Button { share(list) } label: {
+                            Label("Compartir lista (.ctea)", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(list.songIDs.isEmpty)
+                        Button { pdfList = list } label: {
+                            Label("Exportar PDF", systemImage: "doc.richtext")
+                        }
+                        .disabled(list.songIDs.isEmpty)
                         Button(role: .destructive) { confirmDeleteList = true } label: {
                             Label("Eliminar lista", systemImage: "trash")
                         }
@@ -246,9 +293,9 @@ struct SongListView: View {
 
     // MARK: Filas
 
-    private func row(_ song: Song, position: Int? = nil) -> some View {
+    private func row(_ song: Song, position: Int? = nil, listKey: String? = nil) -> some View {
         let isFavorite = favoriteIDs.contains(song.id)
-        return SongRow(song: song, isFavorite: isFavorite, position: position)
+        return SongRow(song: song, isFavorite: isFavorite, position: position, listKey: listKey)
             .swipeActions(edge: .leading) {
                 Button { toggleFavorite(song.id) } label: {
                     Label(isFavorite ? "Quitar de favoritas" : "Favorita", systemImage: isFavorite ? "star.slash" : "star.fill")
@@ -284,9 +331,34 @@ struct SongListView: View {
         case .favorites: name = "Favoritas"
         default: name = currentList?.name ?? "Lista"
         }
-        return SongQueue(name: name, index: index, count: songs.count,
+        return SongQueue(name: name, listID: currentList?.id, index: index, count: songs.count,
                          previous: index > 0 ? songs[index - 1] : nil,
                          next: index + 1 < songs.count ? songs[index + 1] : nil)
+    }
+
+    /// El tono que tiene la canción en esta lista, si es distinto del suyo.
+    private func listKey(_ song: Song, in list: SetListRecord) -> String? {
+        guard let t = list.transpose(for: song.id) else { return nil }
+        let p = SongPresentation(song: song, settings: ChordSettings(transpose: t))
+        return p.soundingKey.map { "Tono \($0.name())" }
+    }
+
+    private func duplicate(_ list: SetListRecord) {
+        let copy = list.duplicate(named: "\(list.name) (copia)")
+        context.insert(copy)
+        try? context.save()
+        filter = .setList(copy.id)
+        startNaming(.rename(copy.id))
+    }
+
+    /// Manda la lista con sus canciones como archivo .ctea (WhatsApp, AirDrop, Mail…).
+    private func share(_ list: SetListRecord) {
+        do {
+            let file = try BackupService.makeListFile(list, library: library, from: context)
+            sharing = SharedFile(url: try BackupService.temporaryURL(for: file, named: "Lista - \(list.name)"))
+        } catch {
+            message = "No se pudo preparar la lista: \(error.localizedDescription)"
+        }
     }
 
     private func toggleFavorite(_ id: String) {
@@ -359,6 +431,8 @@ private enum ListNaming {
 /// Dónde está la canción dentro de la lista que se está recorriendo.
 struct SongQueue {
     let name: String
+    /// La lista propia que se recorre (nil en favoritas).
+    var listID: UUID?
     let index: Int
     let count: Int
     let previous: Song?
@@ -401,6 +475,8 @@ private struct SongRow: View {
     let song: Song
     var isFavorite = false
     var position: Int?
+    /// Tono de la canción en la lista, si es propio de la lista.
+    var listKey: String?
 
     private var firstLine: String {
         for block in song.blocks {
@@ -433,6 +509,14 @@ private struct SongRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let listKey {
+                Text(listKey)
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .foregroundStyle(.orange)
+            }
             if isFavorite {
                 Image(systemName: "star.fill")
                     .font(.caption)

@@ -108,3 +108,30 @@ final class CteaFileTests: XCTestCase {
         XCTAssertEqual(twice.notebook.links.count, 1)
     }
 }
+
+final class ListSharingTests: XCTestCase {
+    func testSharingAListCarriesItsSongsAndTones() throws {
+        func song(_ id: String, _ n: Int) -> Song {
+            Song(id: id, number: n, title: id, album: "A", blocks: [SongBlock(lines: [.directive(text: id)])])
+        }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let list = Backup.SetList(id: UUID(), name: "Misa", songIDs: ["a", "mi-1", "a"], createdAt: date,
+                                  transposes: ["a": 2])
+        let file = CteaFile.sharing(
+            list: list, songs: [song("a", 1), song("mi-1", 1001), song("a", 1)], customIDs: ["mi-1"],
+            settings: [Backup.SongSettings(songID: "a", transpose: 0, capo: 3, accidentals: nil, bpm: 80,
+                                           beatsPerBar: 4, beatUnit: 4, arrangement: ""),
+                       Backup.SongSettings(songID: "z", transpose: 0, capo: nil, accidentals: nil, bpm: nil,
+                                           beatsPerBar: 4, beatUnit: 4, arrangement: "")],
+            links: [], exportedAt: date)
+        XCTAssertEqual(file.name, "Misa")
+        XCTAssertEqual(file.songs.map(\.id), ["a"])
+        XCTAssertEqual(file.notebook.songs.map(\.song.id), ["mi-1"])
+        XCTAssertEqual(file.notebook.settings.map(\.songID), ["a"])
+
+        // Al importarla en una app vacía queda la lista con su tono.
+        let result = try CteaFile.read(file.encoded()).combined(into: CteaFile(name: "", songs: []))
+        XCTAssertEqual(result.notebook.setLists.first?.transposes, ["a": 2])
+        XCTAssertEqual(result.songs.map(\.id), ["a"])
+    }
+}

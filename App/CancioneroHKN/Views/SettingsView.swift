@@ -5,6 +5,9 @@ import UIKit
 
 /// Ajustes: apariencia, tema de color, lectura y copia de seguridad.
 struct SettingsView: View {
+    /// El cancionero con las ediciones del usuario (para el PDF).
+    var library: SongLibrary = SongLibrary(songs: [])
+
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppTheme.storageKey) private var theme = AppTheme.ocean.rawValue
@@ -17,6 +20,7 @@ struct SettingsView: View {
     @State private var choosingExport = false
     @State private var sharing: SharedFile?
     @State private var message: String?
+    @State private var pdfSongs: [PDFSong]?
     /// El tema se aplica al cerrar Ajustes: cambiarlo redibuja toda la app.
     @State private var selectedTheme = AppTheme.current
 
@@ -81,6 +85,12 @@ struct SettingsView: View {
                     } label: {
                         Label("Importar cancionero", systemImage: "square.and.arrow.down")
                     }
+                    Button {
+                        pdfSongs = PDFSong.make(library.songs, context: context)
+                    } label: {
+                        Label("Exportar cancionero en PDF", systemImage: "doc.richtext")
+                    }
+                    .disabled(library.songs.isEmpty)
                 } header: {
                     Text("Cancionero y copia de seguridad")
                 } footer: {
@@ -110,6 +120,10 @@ struct SettingsView: View {
                 Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("Solo canciones: letras y acordes con tus ediciones y tus canciones propias.\nTodo: además tus anotaciones, dibujos, tonos, tempos, favoritas, listas y links.")
+            }
+            .sheet(isPresented: Binding(get: { pdfSongs != nil }, set: { if !$0 { pdfSongs = nil } })) {
+                PDFExportSheet(title: LibraryStore.shared.isEmpty ? "Cancionero" : LibraryStore.shared.name,
+                               songs: pdfSongs ?? [])
             }
             .sheet(item: $sharing) { file in
                 ActivityView(url: file.url)
